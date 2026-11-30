@@ -55,3 +55,81 @@ sistema-chamados/
 ├── editar_chamado.php      # Edição de chamado pendente (Funcionário dono)
 ├── excluir_chamado.php     # Exclusão via POST + CSRF (Dono pendente ou Admin)
 └── gerenciar_chamado.php   # Alteração de status e resposta (Apenas Admin)
+```
+
+### Grafo de dependências
+
+```text
+BD-01 ──> SEC-01 ──> AUTH-01 ──> CRUD-01 ──> CRUD-02 ──> QA-01
+```
+
+Caminho crítico linear: qualquer atraso em SEC-01 ou AUTH-01 contamina todo o restante.
+Por isso essas duas etapas são "timeboxed" (15 min cada) e devem ser fechadas mesmo que
+com o mínimo funcional — refinos ficam para o buffer final.
+
+---
+
+## 4. Cronograma de 120 minutos
+
+| Faixa | Etapa | Entregável ao fim da faixa |
+|---|---|---|
+| 00–15 | BD-01 | `schema.sql` + `seed.php` rodando, 3 usuários e chamados de exemplo |
+| 15–30 | SEC-01 | `database.php`, `auth.php`, `csrf.php`, `helpers.php`, `header.php` |
+| 30–50 | AUTH-01 | Registro, login e logout funcionando com sessão regenerada |
+| 50–75 | CRUD-01 | Dashboard com cards + criação/listagem por perfil |
+| 75–100 | CRUD-02 | Edição/exclusão do funcionário, fluxo e resposta do admin |
+| 100–115 | QA-01 | Bateria de testes de segurança executada e corrigida |
+| 115–120 | Buffer | Ajustes visuais e README/entrega |
+
+Regra de corte: se o relógio passar de 100 min com CRUD-02 incompleto, entrega-se o fluxo
+admin sem o "Should Have" (filtros) e sem os "Could Have" (auditoria, bloqueio de login).
+
+---
+
+## 5. Decisões Técnicas e Justificativas
+
+| Decisão | Justificativa |
+|---|---|
+| Monolito PHP estruturado (sem framework/Composer) | Zero tempo de setup; XAMPP já entrega PHP+MySQL; menos arquivos = menos risco em 120 min. |
+| PDO com `ATTR_EMULATE_PREPARES = false` | Prepared statements reais no servidor MySQL, eliminando SQL Injection sem depender de escaping manual. |
+| Sessões nativas do PHP + `session_regenerate_id(true)` no login | Evita fixação de sessão com 1 linha de código; não exige biblioteca. |
+| Perfil lido **somente** da sessão, nunca do `POST` | Bloqueia escalonamento de privilégio: o `perfil` do cadastro é fixado no servidor como `funcionario`. |
+| Autorização no back-end (não só ocultar botões na UI) | Ocultar na tela é cosmético; toda query de funcionário inclui `AND user_id = :id` (anti-IDOR). |
+| CSRF: token único por sessão, `hash_equals()` | Simples, cobre todos os `POST`; `hash_equals` evita timing attack. |
+| Exclusão apenas via `POST` + CSRF | `GET` para ação destrutiva é vulnerável a `<img src>`; exigir POST elimina o vetor. |
+| Escape na saída com `htmlspecialchars(..., ENT_QUOTES, 'UTF-8')` | XSS é resolvido no ponto de renderização, cobrindo dados antigos já gravados. |
+| Validação duplicada (cliente + servidor, servidor é a verdade) | `required`/`maxlength` no HTML melhora UX; o servidor revalida porque o cliente é burlável. |
+| Bootstrap 5 via CDN | UI aceitável em minutos, sem build step nem CSS próprio. |
+| `status` como `ENUM` e sem transações complexas | O domínio tem 3 estados fixos; `ENUM` documenta e restringe no próprio banco. |
+| Seed via CLI (`php seed.php`) | Reprodutibilidade da avaliação sem depender de importar SQL manualmente. |
+
+---
+
+## 6. Critérios de Aceitação
+
+### AUTH-01 — Cadastro, Login e Logout
+- [ ] Cadastro com e-mail já existente retorna erro e **não** cria duplicata (UNIQUE no banco).
+- [ ] Enviar `perfil=admin` no POST do cadastro resulta em usuário `funcionario`.
+- [ ] Senha é gravada como hash (`password_hash`), nunca em texto puro.
+- [ ] Login válido regenera o ID de sessão; credenciais inválidas retornam mensagem genérica.
+- [ ] Logout destrói sessão e cookie; acessar `index.php` depois redireciona ao login.
+
+### CRUD-01 — Dashboard e Abertura
+- [ ] Sem sessão, qualquer página protegida redireciona para `login.php` (HTTP 302).
+- [ ] Funcionário vê apenas seus chamados; admin vê todos com o nome do autor.
+- [ ] Cards Pendentes/Em atendimento/Resolvidos batem com a contagem real e respeitam o perfil.
+- [ ] Chamado criado nasce com `status = 'pendente'` e autor = usuário da sessão (ignorando `user_id` do POST).
+- [ ] Título/descrição vazios são rejeitados no servidor.
+
+### CRUD-02 — Edição, Exclusão e Fluxo Admin
+- [ ] Funcionário só edita/exclui chamado próprio **e** com status `pendente`; caso contrário, 403/404.
+- [ ] Trocar o `id` na URL por chamado de outro usuário não expõe nem altera dados (IDOR).
+- [ ] Admin altera status apenas na ordem `pendente → em_atendimento → resolvido` e grava resposta técnica.
+- [ ] Funcionário que tenta acessar `gerenciar_chamado.php` é bloqueado no back-end.
+- [ ] Exclusão por `GET` é rejeitada; por `POST` sem token CSRF também.
+
+### QA-01 — Segurança
+- [ ] Payload `' OR 1=1 --` em login/campos não autentica nem quebra a query.
+- [ ] `<script>alert(1)</script>` em título/resposta é renderizado como texto.
+- [ ] Token CSRF de outra sessão é recusado.
+- [ ] Nenhuma credencial/erro de PDO vaza na tela (mensagem genérica + log).
